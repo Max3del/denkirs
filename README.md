@@ -4,6 +4,17 @@
 [![CI](https://github.com/Wayfarer545/denkirs/actions/workflows/ci.yml/badge.svg)](https://github.com/Wayfarer545/denkirs/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+> **Fork note.** This is a fork of [Wayfarer545/denkirs](https://github.com/Wayfarer545/denkirs)
+> v1.1.1 with local fixes (v1.1.2):
+> - tolerate partial and asynchronous gateway replies (state cache, empty write
+>   acknowledgements, replies for another fixture, one write retry, optimistic
+>   state after a write);
+> - link fixtures to the gateway with `via_device_id` (HA 2026.x deprecates
+>   `via_device`, removal in 2027.8).
+>
+> To install with HACS, add `https://github.com/Max3del/denkirs` as a custom
+> repository (type: Integration).
+
 Local control of **Denkirs** smart track lighting in Home Assistant — no cloud at
 runtime, no vendor account, no polling of anyone's servers.
 
