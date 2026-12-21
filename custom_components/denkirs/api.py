@@ -6,6 +6,15 @@ fixture is addressed through it by its mesh id (``cid``). This module wraps the
 synchronous :mod:`tinytuya` client in an async, serialised interface so the rest
 of the integration never blocks the event loop and never runs two overlapping
 requests on the single gateway socket.
+
+Local patch 2026-12-06 (robustness for gateway sub-devices):
+  * an empty (``None``) acknowledgement to a write is treated as success —
+    gateways often confirm sub-device writes later with an async status push;
+  * partial status replies are merged into a per-fixture cache, so a reply
+    without the power datapoint no longer reads as "off";
+  * replies that belong to another fixture (``cid`` mismatch) are stored for
+    that fixture instead of being applied to the one being polled;
+  * a failed write is retried once.
 """
 
 from __future__ import annotations
@@ -29,6 +38,7 @@ from .const import (
 _ERROR_KEYS: Final = ("Err", "Error")
 _DEFAULT_TIMEOUT: Final = 8
 _SCAN_SECONDS: Final = 6
+_WRITE_ATTEMPTS: Final = 2
 
 
 class DenkirsError(Exception):
@@ -87,6 +97,7 @@ class DenkirsGateway:
         self._version = version
         self._parent: Any = None
         self._lamps: dict[str, Any] = {}
+        self._cache: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
     @property
@@ -94,9 +105,18 @@ class DenkirsGateway:
         """Return the Tuya device id of the gateway."""
         return self._gateway_id
 
+    def cached_state(self, cid: str) -> LampState | None:
+        """Return the last known (merged) state of a fixture, if complete."""
+        dps = self._cache.get(str(cid))
+        if not dps or DP_POWER not in dps:
+            return None
+        return LampState.from_datapoints(dps)
+
     async def async_poll(self, address: LampAddress) -> LampState:
         """Return the current state of a fixture."""
-        return await self._run(address, self._read_state)
+        return await self._run(
+            address, lambda device: self._read_state(address.cid, device)
+        )
 
     async def async_apply(
         self,
@@ -128,7 +148,7 @@ class DenkirsGateway:
             await asyncio.to_thread(self._close)
 
     async def _command(self, address: LampAddress, data: dict[str, Any]) -> None:
-        await self._run(address, lambda device: _apply(device, data))
+        await self._run(address, lambda device: self._apply(address.cid, device, data))
 
     async def _run[T](self, address: LampAddress, action: Callable[[Any], T]) -> T:
         async with self._lock:
@@ -142,9 +162,56 @@ class DenkirsGateway:
     def _execute[T](self, address: LampAddress, action: Callable[[Any], T]) -> T:
         return action(self._lamp(address))
 
-    @staticmethod
-    def _read_state(device: Any) -> LampState:
-        return LampState.from_datapoints(_datapoints(device.status()))
+    # --- runs off-loop, under the lock -------------------------------------
+
+    def _merge(self, cid: str, dps: Mapping[str, Any]) -> dict[str, Any]:
+        current = self._cache.setdefault(str(cid), {})
+        current.update({str(k): v for k, v in dps.items()})
+        return current
+
+    def _fallback(self, cid: str, reason: str) -> LampState:
+        cached = self.cached_state(cid)
+        if cached is not None:
+            return cached
+        raise DenkirsConnectionError(reason)
+
+    def _read_state(self, cid: str, device: Any) -> LampState:
+        response = device.status()
+        if response is None:
+            return self._fallback(cid, "gateway returned no status")
+        if not isinstance(response, Mapping) or any(k in response for k in _ERROR_KEYS):
+            return self._fallback(cid, f"gateway returned an error: {response!r}")
+        dps = response.get("dps")
+        if not isinstance(dps, Mapping):
+            return self._fallback(cid, f"gateway response contained no datapoints: {response!r}")
+        resp_cid = response.get("cid")
+        if resp_cid is not None and str(resp_cid) != str(cid):
+            # A push meant for another fixture arrived on the shared socket.
+            self._merge(str(resp_cid), dps)
+            return self._fallback(cid, f"response belonged to fixture {resp_cid}")
+        merged = self._merge(cid, dps)
+        if DP_POWER not in merged:
+            raise DenkirsConnectionError("status without power datapoint")
+        return LampState.from_datapoints(merged)
+
+    def _apply(self, cid: str, device: Any, data: dict[str, Any]) -> None:
+        """Write datapoints; an empty acknowledgement counts as success."""
+        last: Any = None
+        for _attempt in range(_WRITE_ATTEMPTS):
+            response = device.set_multiple_values(data)
+            if response is None or (
+                isinstance(response, Mapping)
+                and not any(k in response for k in _ERROR_KEYS)
+            ):
+                if isinstance(response, Mapping):
+                    dps = response.get("dps")
+                    resp_cid = response.get("cid")
+                    if isinstance(dps, Mapping) and resp_cid is not None:
+                        self._merge(str(resp_cid), dps)
+                self._merge(cid, data)
+                return
+            last = response
+        raise DenkirsConnectionError(f"gateway returned an error: {last!r}")
 
     def _lamp(self, address: LampAddress) -> Any:
         if self._parent is None:
@@ -197,11 +264,6 @@ def _scan() -> Mapping[str, Any]:
     """Broadcast-scan the LAN for Tuya devices, keyed by device id."""
     result = tinytuya.deviceScan(maxretry=_SCAN_SECONDS, poll=False, byID=True)
     return result if isinstance(result, Mapping) else {}
-
-
-def _apply(device: Any, data: dict[str, Any]) -> None:
-    """Write datapoints and validate the acknowledgement (runs off-loop)."""
-    _datapoints(device.set_multiple_values(data))
 
 
 def _as_int(value: Any) -> int | None:

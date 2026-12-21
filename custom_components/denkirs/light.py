@@ -122,12 +122,27 @@ class DenkirsLight(CoordinatorEntity[DenkirsCoordinator], LightEntity):
             ),
             color_temp=_kelvin_to_native(kelvin) if kelvin is not None else None,
         )
-        await self.coordinator.async_request_refresh()
+        self._publish_optimistic()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the fixture off."""
         await self._gateway.async_apply(self._address, power=False)
-        await self.coordinator.async_request_refresh()
+        self._publish_optimistic()
+
+    def _publish_optimistic(self) -> None:
+        """Push the gateway's cached state of this fixture to Home Assistant.
+
+        Local patch 2026-12-06: right after a write the fixture often still
+        reports its previous state, so instead of re-polling immediately we
+        publish what was just written and let the regular poll confirm it.
+        """
+        state = self._gateway.cached_state(self._address.cid)
+        if state is None or self.coordinator.data is None:
+            self.hass.async_create_task(self.coordinator.async_request_refresh())
+            return
+        data = dict(self.coordinator.data)
+        data[self._address.cid] = state
+        self.coordinator.async_set_updated_data(data)
 
 
 def _native_to_kelvin(native: int) -> int:
