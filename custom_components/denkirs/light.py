@@ -43,8 +43,9 @@ async def async_setup_entry(
 ) -> None:
     """Set up Denkirs fixtures from a config entry."""
     data = entry.runtime_data
+    via_device_id = getattr(data.gateway, "ha_device_id", None)
     async_add_entities(
-        DenkirsLight(data.coordinator, data.gateway, lamp) for lamp in data.lamps
+        DenkirsLight(data.coordinator, data.gateway, lamp, via_device_id) for lamp in data.lamps
     )
 
 
@@ -63,6 +64,7 @@ class DenkirsLight(CoordinatorEntity[DenkirsCoordinator], LightEntity):
         coordinator: DenkirsCoordinator,
         gateway: Any,
         lamp: DenkirsLampConfig,
+        via_device_id: str | None = None,
     ) -> None:
         """Initialise the entity for one configured fixture."""
         super().__init__(coordinator)
@@ -74,7 +76,7 @@ class DenkirsLight(CoordinatorEntity[DenkirsCoordinator], LightEntity):
             name=lamp.name,
             manufacturer=MANUFACTURER,
             model=lamp.model,
-            via_device=(DOMAIN, gateway.gateway_id),
+            via_device_id=via_device_id,
         )
 
     @property
