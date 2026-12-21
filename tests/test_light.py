@@ -35,7 +35,8 @@ def _light(state: LampState | None) -> tuple[DenkirsLight, MagicMock]:
     coordinator.async_request_refresh = AsyncMock()
     gateway = AsyncMock()
     gateway.gateway_id = "gw-1"
-    return DenkirsLight(coordinator, gateway, LAMP), gateway
+    gateway.cached_state = MagicMock(return_value=state)
+    return DenkirsLight(coordinator, gateway, LAMP, "gw-device-id"), gateway
 
 
 def test_reports_state_from_coordinator() -> None:
@@ -59,7 +60,7 @@ def test_unavailable_when_absent_from_snapshot() -> None:
 
 
 async def test_turn_on_applies_power_only() -> None:
-    """A plain turn-on writes only the power state and refreshes."""
+    """A plain turn-on writes only the power state and publishes it at once."""
     light, gateway = _light(
         LampState(power=False, brightness=None, color_temp=None, mode=None)
     )
@@ -67,7 +68,8 @@ async def test_turn_on_applies_power_only() -> None:
     gateway.async_apply.assert_awaited_once_with(
         ADDRESS, power=True, brightness=None, color_temp=None
     )
-    light.coordinator.async_request_refresh.assert_awaited_once()
+    light.coordinator.async_set_updated_data.assert_called_once()
+    light.coordinator.async_request_refresh.assert_not_awaited()
 
 
 async def test_turn_on_with_brightness_and_color_temp() -> None:
@@ -85,7 +87,7 @@ async def test_turn_on_with_brightness_and_color_temp() -> None:
 
 
 async def test_turn_off_applies_power_false() -> None:
-    """Turning off writes the power state and refreshes."""
+    """Turning off writes the power state."""
     light, gateway = _light(
         LampState(power=True, brightness=500, color_temp=500, mode="white")
     )
@@ -120,7 +122,8 @@ def test_device_metadata_links_to_gateway() -> None:
     assert info is not None
     assert light.unique_id == "dev-1"
     assert info["identifiers"] == {("denkirs", "dev-1")}
-    assert info["via_device"] == ("denkirs", "gw-1")
+    assert info["via_device_id"] == "gw-device-id"
+    assert "via_device" not in info
     assert info["manufacturer"] == "Denkirs"
 
 
